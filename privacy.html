@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Twinform privacy policy</title><style>body{margin:0;background:#F5F3EE;color:#16181D;font:17px/1.6 'Segoe UI',system-ui,sans-serif}
+main{max-width:780px;margin:0 auto;padding:40px 24px 64px}nav{display:flex;gap:20px;font-size:15px;margin-bottom:24px}
+h1{font-size:34px;line-height:1.2;margin:0 0 16px}h2{font-size:23px;margin:36px 0 8px}a{color:#0B6E4C}
+code{font:14px Consolas,monospace;background:#fff;border:1px solid #E3E0D8;border-radius:4px;padding:1px 4px}
+table{border-collapse:collapse;width:100%;background:#fff;font-size:15px}th,td{border:1px solid #E3E0D8;padding:8px 10px;text-align:left;vertical-align:top}
+footer{margin-top:48px;font-size:14px;color:#5A5F68}</style></head>
+<body><main><nav><a href="index.html">User guide</a><a href="privacy.html">Privacy policy</a><a href="terms.html">Terms of use</a></nav>
+<h1>Twinform privacy policy</h1>
+<p>Last updated: 7 December 2026</p>
+<p>Twinform is a Forge app for Jira Service Management, made by JonathanSolvesProblems (Jonathan Andrei, Ontario, Canada). It runs entirely on Atlassian's Forge platform. I run no server of my own, and nothing Twinform handles is sent to me.</p>
+<h2>What Twinform stores</h2>
+<p>Everything below is kept in Forge hosted storage for your site, on Atlassian's platform:</p>
+<ul><li><strong>The ServiceNow catalog it imports</strong>: each catalog item's definition (its variables, choices, prices, UI policies and client scripts), read from the ServiceNow instance your admin connects.</li><li><strong>The parity results</strong>: for each item, the scenarios it played through both forms, the differences it found, and the plan it rebuilt the form from.</li><li><strong>The ServiceNow connection</strong>: the instance address, the user name and the password your admin enters, kept in Forge secret storage.</li><li><strong>Settings</strong>: the JSM service project to publish to, the key of the work item that follows the migration, the site address, and the agent run counters for the day and the month.</li><li><strong>Who accepted a difference</strong>: when a person accepts a difference by name, Twinform keeps their Atlassian account ID and the date on that difference. This is the only personal data it keeps. It keeps no names, email addresses or other profile details, and it does not keep who asked for an agent run.</li></ul>
+<h2>Where data goes</h2>
+<ul><li><strong>Your ServiceNow instance</strong>: Twinform calls the instance your admin connects with read-only Table API requests (GET) for the catalog tables, using the credentials entered. It never writes to ServiceNow. This is the only address outside Atlassian it calls (<code>*.service-now.com</code>, <code>*.servicenow.com</code>).</li><li><strong>Forge LLM</strong>: when a person asks the agent to rebuild an item, the item's definition and the parity results are sent to Forge LLM, Atlassian's hosted model service (Claude models), under Atlassian's terms for Forge LLM. Requests raised on the portal and requesters' answers are not sent to it.</li><li><strong>Rovo and MCP clients</strong>: when a person on your site asks the Twinform Rovo agent, or an MCP client they connected through Atlassian's MCP server (for example Claude Code), what is left in the migration or how one item stands, Twinform answers with the catalog items' names, statuses and differences, and for a difference already accepted, the Atlassian account ID of the person who accepted it and the date. It sends that answer only to the agent or client that asked, under Atlassian's terms for Rovo and for its MCP server. Twinform does not check Jira permissions on these answers: anyone on your site who can use the Twinform agent or connect an MCP client can ask.</li><li><strong>Your Jira site</strong>: Twinform creates request types and forms in the service project you choose, comments on the migration work item, marks that work item so its cutover panel shows, and, on a new request of a rebuilt request type, fills in the values ServiceNow would have computed and says so in an internal comment on the request.</li></ul>
+<p>Twinform has no analytics, no tracking and no advertising.</p>
+<h2>Logs</h2>
+<p>Twinform writes errors to Forge's app logs (for example, an item that failed to import and why). The developer can read the logs of a site's installation only when that site's admin allows it.</p>
+<h2>Personal data rights</h2>
+<p>The account IDs Twinform keeps are reported to Atlassian through Atlassian's personal data reporting API at least once every 7 days. When Atlassian reports that an account was closed, Twinform erases that account ID from every acceptance; the acceptance itself and its date stay, so the migration record still says a difference was accepted.</p>
+<h2>Retention and deletion</h2>
+<p>Data stays in your site's Forge storage until Twinform is uninstalled. Atlassian deletes an app's Forge storage after it is uninstalled, under its Forge data deletion terms.</p>
+<h2>Contact</h2>
+<p>Questions or requests about this policy: <a href="https://github.com/JonathanSolvesProblems/twinform-docs/issues">https://github.com/JonathanSolvesProblems/twinform-docs/issues</a>.</p>
+<footer>Twinform, a Forge app for Jira Service Management, by JonathanSolvesProblems.</footer></main></body></html>
