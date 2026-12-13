@@ -33,6 +33,8 @@ footer{margin-top:48px;font-size:14px;color:#5A5F68}</style></head>
 <p>The skill file the Rovo agent uses, <a href="https://github.com/JonathanSolvesProblems/twinform-docs/blob/main/skills/catalog-cutover/SKILL.md">catalog-cutover/SKILL.md</a>, works with any agent that reads skills: copy its folder into <code>.claude/skills/</code> of a project.</p>
 <h2>9. Your own ServiceNow catalog (optional)</h2>
 <p>On the <strong>Settings</strong> tab, enter an instance (for example <code>dev12345.service-now.com</code>; a free personal developer instance from <a href="https://developer.servicenow.com">developer.servicenow.com</a> works), a user and its password, press <strong>Connect and test</strong>, then <strong>Import from ServiceNow</strong>. Twinform only reads, through the Table API; the tables it needs are in the <a href="index.html">user guide</a>. The password is kept in Forge secret storage.</p>
+<h2>The source</h2>
+<p>The code, the tests and the script that recomputes every figure in the write-up are at <a href="https://github.com/JonathanSolvesProblems/twinform">github.com/JonathanSolvesProblems/twinform</a>. <code>npm install</code>, <code>npm test</code> and <code>node tools/check-claims.js</code> run without an account.</p>
 <h2>If something does not work</h2>
 <p>Open an issue at <a href="https://github.com/JonathanSolvesProblems/twinform-docs/issues">https://github.com/JonathanSolvesProblems/twinform-docs/issues</a>. Do not paste passwords or tokens.</p>
 <footer>Twinform, a Forge app for Jira Service Management, by JonathanSolvesProblems.</footer></main></body></html>
