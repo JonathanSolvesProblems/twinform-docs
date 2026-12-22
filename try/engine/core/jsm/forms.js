@@ -10,6 +10,8 @@
 // Check ops: in, notin (choice values); eq, neq, contains, notcontains, empty, notempty,
 // gt, gte, lt, lte, between (text or number). Anything else cannot be published.
 
+import { REQUESTER } from '../rules/engine.js';
+
 export const JSM_QUESTION_TYPES = new Set(['at', 'cc', 'cd', 'cl', 'cm', 'cs', 'ob', 'da', 'dt', 'no', 'rt', 'te', 'tl', 'pg', 'ts', 'tu', 'ti', 'um', 'us']);
 export const CHOICE_TYPES = new Set(['cd', 'cl', 'cm', 'cs']);
 export const CHECK_OPS = new Set(['in', 'notin', 'eq', 'neq', 'contains', 'notcontains', 'empty', 'notempty', 'gt', 'gte', 'lt', 'lte', 'between']);
@@ -96,7 +98,8 @@ export function buildFormDesign(plan, { intro = null } = {}) {
     if (q.required) validation.rq = true;
     if (q.regex) validation.rgx = { m: q.regex.message || 'Invalid value', p: q.regex.pattern };
     fq.validation = validation;
-    if (q.defaultValue != null && q.defaultValue !== '') {
+    // The stand-ins' symbol for the person filling the form is no answer a JSM form can start on.
+    if (q.defaultValue != null && q.defaultValue !== '' && q.defaultValue !== REQUESTER) {
       if (CHOICE_TYPES.has(q.type)) {
         const vals = String(q.defaultValue).split(',');
         const cids = vals.map((v) => choiceIds[v]).filter(Boolean);

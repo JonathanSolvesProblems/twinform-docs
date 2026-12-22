@@ -129,7 +129,7 @@ export function heldBy(item, plan) {
 // Flags for behaviour the scenarios do not compare, so parity alone cannot clear them.
 export const LOSS_KINDS = new Set([
   'multi_row_set', 'read_only', 'masked', 'reference', 'table_choices', 'unsupported_type',
-  'client_script', 'policy_script', 'always_hidden', 'protected_script', 'requester_default', 'script_unseen', 'server_default',
+  'client_script', 'policy_script', 'always_hidden', 'protected_script', 'requester_default', 'script_unseen', 'server_default', 'policy_condition',
 ]);
 // A required question whose list of choices is empty on the JSM form: nobody could send that form. No
 // person can accept it away; the form has to change first.
@@ -140,6 +140,7 @@ export const canAccept = (f) => f.kind !== CANNOT_ANSWER;
 export const STRUCTURAL_KINDS = new Set(['multi_row_set', 'masked', 'reference', 'table_choices', 'unsupported_type', 'always_hidden', 'requester_default']);
 
 const PORTAL = new Set(['1', '10']);
+const ASKS_SERVER = /GlideAjax|GlideRecord|getReference/;
 // A default ServiceNow works out on its server when the form opens ("javascript: ..."). The one that
 // means the person filling the form is carried over (requester_default).
 const serverDefault = (v) => /^javascript:/i.test(v.defaultValue || '') && !isRequesterDefault(v);
@@ -152,13 +153,33 @@ const saysDefault = (f) => f.kind === 'server_default'
 const HOW_ASKED = new Set(['multi_row_set', 'reference', 'table_choices', 'masked', 'read_only']);
 const isGone = (f, onForm) => HOW_ASKED.has(f.kind) && f.by !== 'agent' && (f.variables || []).length > 0 && f.variables.every((n) => !onForm.has(n));
 // Losses worked out from the form as it is now. One that is open again is worded again.
-const WORKED_OUT = new Set(['server_default', 'always_hidden', 'client_script', 'policy_script', 'protected_script', 'script_unseen']);
+const WORKED_OUT = new Set(['server_default', 'policy_condition', 'always_hidden', 'client_script', 'policy_script', 'protected_script', 'script_unseen']);
 // Why a list has no choices on the JSM form, as far as Twinform looked.
 function whyEmpty(v) {
   if (v?.type === 'list_collector') return `in ServiceNow the requester picks from the table "${v.listTable || v.reference}", and Twinform does not copy that table`;
   if (v?.choicesUnavailable) return `in ServiceNow it is filled from the table "${v.choicesUnavailable.table}", and ${v.choicesUnavailable.reason}`;
   return 'Twinform found none in ServiceNow';
 }
+// A policy can depend on a question requesters never see and nothing on the form sets: the page link
+// or the server fills it in ("has a co-borrower", from the loan case). When that question is not on the
+// JSM form, no condition there can follow it, and no scenario shows it: ServiceNow's form was only ever
+// played with it as it starts. So it is told like a script that was not carried over.
+const ACTIONS = ['visible', 'mandatory', 'readOnly'];
+function outOfReach(item, onForm) {
+  const hidden = new Set(item.policies.filter((p) => !termsOf(p.condition).length).flatMap((p) => p.actions.filter((a) => a.visible === 'false').map((a) => a.variable)));
+  const code = [...item.clientScripts.filter((c) => PORTAL.has(String(c.uiType)) && !ASKS_SERVER.test(c.script || '')).map((c) => c.script), ...item.policies.flatMap((p) => (p.runScripts ? [p.scriptTrue, p.scriptFalse] : []))].join('\n');
+  const isSet = (name) => new RegExp(`(?:setValue|clearValue)\\s*\\(\\s*['"](?:variables\\.)?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(code);
+  const inputs = new Map(item.variables.filter((v) => INPUT_TYPES.has(v.type)).map((v) => [v.name, v]));
+  const labelOf = new Map([...item.variables.map((v) => [v.name, v.label || v.name]), ...tablesOf(item).map((t) => [t.name, t.title || t.name])]);
+  const out = [];
+  for (const p of item.policies) {
+    const reads = [...new Set(termsOf(p.condition).map((t) => t.variable))].filter((n) => inputs.has(n) && hidden.has(n) && !onForm.has(n) && !isSet(n));
+    const acts = [...new Set(p.actions.filter((a) => labelOf.has(a.variable) && !hidden.has(a.variable) && ACTIONS.some((k) => a[k] !== 'ignore')).map((a) => a.variable))];
+    if (reads.length && acts.length) out.push({ policy: p.name, reads, acts, labelOf });
+  }
+  return out;
+}
+const list = (names) => names.map((n) => `"${n}"`).join(', ').replace(/, ("[^"]*")$/, ' and $1');
 const emptyPolicyScript = (s) => !s || !s.replace(/function onCondition\(\)\s*\{\s*\}/, '').trim();
 
 // Everything a person has to look at, accepted or not: every loss flag, the agent's own
@@ -196,11 +217,24 @@ export function lossesOf(item, plan) {
     if (onForm.has(v.name) || flagged.has(v.name)) continue;
     losses.push({ kind: 'always_hidden', variables: [v.name], detail: `${v.name} is not on the JSM form, so the request does not hold it. ServiceNow stored it, so anything that read it later (an approval, a fulfilment step) needs another source.`, ...notesOn(v.name) });
   }
+  // Said by the agent or the owner when their words, or the questions they name, are about what the policy reads.
+  const spoken = flags.filter((f) => f.by === 'agent' || f.kind === DECIDED || (f.notes || []).length);
+  for (const { policy, reads, acts, labelOf } of outOfReach(item, onForm)) {
+    const about = (f) => {
+      const words = [f.detail, f.proposal, ...(f.notes || []).map((n) => n.detail)].join(' ');
+      return reads.some((n) => (f.variables || []).includes(n) || words.includes(n) || words.includes(labelOf.get(n))) || words.includes(policy);
+    };
+    if (spoken.some(about)) continue;
+    const what = list(reads.map((n) => labelOf.get(n)));
+    const detail = `In ServiceNow, whether ${list(acts.map((n) => labelOf.get(n)))} ${acts.length === 1 ? 'is' : 'are'} asked or required depends on ${what} (policy "${policy}"). Requesters never see ${reads.length === 1 ? 'that question' : 'those questions'}: ServiceNow fills ${reads.length === 1 ? 'it' : 'them'} in from outside the form, which a JSM form cannot do. The two forms were only compared with ${reads.length === 1 ? 'it' : 'them'} not filled in.`;
+    if (flags.some((f) => f.kind === 'policy_condition' && f.detail === detail) || losses.some((f) => f.detail === detail)) continue;
+    losses.push({ kind: 'policy_condition', variables: acts, detail, proposal: `Ask ${what} on the JSM form.` });
+  }
   for (const cs of item.clientScripts.filter((x) => PORTAL.has(String(x.uiType)))) {
     if (named.has(cs.name)) continue;
     // A script whose code ServiceNow hides cannot be carried over, whatever a plan claims.
     if (cs.hidden) losses.push({ kind: 'protected_script', script: cs.name, variables: cs.variable ? [cs.variable] : [], detail: `${cs.type} client script "${cs.name}" belongs to a ServiceNow protected application: its code is hidden, so nobody outside ServiceNow can read or rebuild it.` });
-    else if (!ported.has(cs.name)) losses.push({ kind: 'client_script', script: cs.name, variables: cs.variable ? [cs.variable] : [], detail: `${cs.type} client script "${cs.name}" was not carried over.` });
+    else if (!ported.has(cs.name)) losses.push({ kind: 'client_script', script: cs.name, variables: cs.variable ? [cs.variable] : [], detail: `${cs.type} client script "${cs.name}" was not carried over.${ASKS_SERVER.test(cs.script || '') ? ' It asks ServiceNow\'s server for data, which a JSM form cannot do.' : ''}` });
   }
   // Names are how a flag or a change says which script it is about. When different scripts share one
   // name, each has to be spoken for: one flag does not settle two.
@@ -282,6 +316,27 @@ export function acceptLossInPlan(item, plan, ref, stamp) {
   if (existing) { existing.acceptedBy = stamp; delete existing.reopened; }
   else flags.push({ ...target, acceptedBy: stamp });
   return target;
+}
+
+// What a person accepted, with who and when, for the page to list.
+export const acceptedOf = (plan) => (plan.flags || []).filter((f) => f.acceptedBy);
+
+// A person takes back what was accepted: the loss waits again, and says so. Nothing on the form changes.
+export function takeBackInPlan(plan, id, at) {
+  const f = acceptedOf(plan).find((x) => flagId(x) === id);
+  if (!f) return null;
+  f.reopened = `Accepted on ${String(f.acceptedBy.at || '').slice(0, 10)}, and taken back on ${at.slice(0, 10)}.`;
+  delete f.acceptedBy;
+  return f;
+}
+
+// What was accepted on a form that has since been made again, and no longer counts on it. Kept with the
+// result, so an acceptance never disappears without a word. One that is open again already says so.
+export function lapsedFrom(old, plan, why, at) {
+  const same = (a, b) => a.kind === b.kind && (a.script || '') === (b.script || '') && JSON.stringify(a.variables || []) === JSON.stringify(b.variables || []);
+  const here = (plan.flags || []).filter((f) => f.acceptedBy || f.reopened);
+  const now = acceptedOf(old?.plan || {}).filter((f) => !here.some((x) => same(x, f)));
+  return [...(old?.lapsed || []), ...now.map((f) => ({ kind: f.kind, script: f.script, variables: f.variables, detail: wordsOf(f), acceptedBy: f.acceptedBy, why, at }))];
 }
 
 // One scenario on both forms. A held question (heldBy) that JSM fills in by itself, because it is
@@ -404,7 +459,7 @@ const VALUES = ['value_live', 'value_submitted'];
 const EXPLAINS = {
   reference: new Set(VALUES), table_choices: new Set(VALUES), masked: new Set(VALUES),
   requester_default: new Set([...VALUES, 'mandatory']), read_only: new Set(['readOnly']),
-  always_hidden: new Set(), multi_row_set: new Set(), [CANNOT_ANSWER]: new Set(), server_default: new Set(VALUES),
+  always_hidden: new Set(), policy_condition: new Set(), multi_row_set: new Set(), [CANNOT_ANSWER]: new Set(), server_default: new Set(VALUES),
   // "The script on this question was not carried over", in Twinform's own words, can account for the
   // question's answer. It does not say why only one form shows the question or requires it.
   client_script: new Set(VALUES), protected_script: new Set(VALUES), script_unseen: new Set(VALUES),
