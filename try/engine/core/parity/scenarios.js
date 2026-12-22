@@ -46,6 +46,27 @@ function literalsInRules(plan, name) {
   return [...out].slice(0, 12);
 }
 
+// The typed values a client script compares the question with: `if (newValue == 'VIP')` only does
+// something for the answer "VIP", and a check on the length only for a long one. Read from the scripts
+// that watch the question or read it, comments left out.
+function literalsInScripts(item, v) {
+  const out = new Set();
+  const reads = new RegExp(`g_form\\.get\\w*Value\\(\\s*['"](?:variables\\.)?${v.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`);
+  for (const cs of item.clientScripts) {
+    if (!(cs.type === 'onChange' && cs.variable === v.name) && !reads.test(cs.script)) continue;
+    const code = cs.script.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+    const text = (x) => { if (x && x.length <= 60 && !['true', 'false', 'undefined', 'object', 'string', 'function'].includes(x)) out.add(x); };
+    for (const m of code.matchAll(/(?:[=!]==?|\bcase)\s*(['"])((?:(?!\1)[^\\\n])*)\1/g)) text(m[2]);
+    for (const m of code.matchAll(/(['"])((?:(?!\1)[^\\\n])*)\1\s*[=!]==?/g)) text(m[2]);
+    for (const m of code.matchAll(/\.(?:indexOf|includes|startsWith|endsWith)\(\s*(['"])((?:(?!\1)[^\\\n])*)\1/g)) { text(m[2]); if (m[2].trim()) out.add(`x ${m[2]} x`); }
+    for (const m of code.matchAll(/\.length\s*(?:[<>]=?|[=!]==?)\s*(\d{1,4})\b/g)) for (const n of [-1, 0, 1]) if (+m[1] + n > 0) out.add('x'.repeat(+m[1] + n));
+    if (/\bparse(?:Int|Float)\b|\bNumber\s*\(|get(?:Int|Decimal)Value/.test(code) || NUMBER_HINT.test(`${v.name} ${v.label}`)) {
+      for (const m of code.replace(/\.length\s*[<>=!]+\s*\d+/g, ' ').matchAll(/[<>]=?\s*(\d+(?:\.\d+)?)\b/g)) for (const n of [-1, 0, 1]) out.add(String(+m[1] + n));
+    }
+  }
+  return [...out].slice(0, 12);
+}
+
 export function triggerVariables(item, plan = null) {
   const names = new Set();
   for (const p of item.policies) for (const t of termsOf(p.condition)) names.add(t.variable);
@@ -107,7 +128,7 @@ export function domainOf(v, item, plan = null) {
         else vals.add(String(x));
       }
     }
-    if (TEXTUAL.has(v.type)) for (const x of literalsInRules(plan, v.name)) vals.add(x);
+    if (TEXTUAL.has(v.type)) for (const x of [...literalsInRules(plan, v.name), ...literalsInScripts(item, v)]) vals.add(x);
     if (v.type === 'date') vals.add('2027-01-15');
     else if (v.type === 'date_time') vals.add('2027-01-15 09:30:00');
     else if (v.type === 'reference' || v.type === 'requested_for') vals.add('ref-1');

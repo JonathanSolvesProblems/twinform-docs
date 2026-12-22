@@ -14,7 +14,7 @@
 // (a table turned into text, a read-only field made editable, a script not carried over)
 // holds the item at "same_except_flagged" until a person accepts it by name.
 
-import { createSnowForm, isRequesterDefault } from '../sim/snow.js';
+import { createSnowForm, effectKey, isRequesterDefault } from '../sim/snow.js';
 import { createJsmForm } from '../sim/jsm.js';
 import { unseenIn } from '../sim/unseen.js';
 import { buildFormDesign, CHOICE_TYPES } from '../jsm/forms.js';
@@ -179,6 +179,21 @@ function outOfReach(item, onForm) {
   }
   return out;
 }
+// The scripts a plan says it carried over that did nothing to the ServiceNow form in any scenario: two
+// forms that agree there say nothing about them, whoever made the claim. Returns the names left over.
+function neverRan(item, plan, scripts) {
+  const left = new Map(scripts.map((s) => [s.name, s.keys]));
+  if (!left.size) return left;
+  const inputs = item.variables.filter((v) => INPUT_TYPES.has(v.type));
+  const held = heldBy(item, plan);
+  for (const sc of scenariosFor(item, { plan }).scenarios) {
+    const { effects } = playSnow(item, sc, inputs, held);
+    for (const [name, keys] of left) if (keys.some((k) => effects.has(k))) left.delete(name);
+    if (!left.size) break;
+  }
+  return left;
+}
+const IDLE = 'was carried over, but none of the answers Twinform tried made it do anything in ServiceNow, so the comparison says nothing about it. Check by hand what it is for.';
 const list = (names) => names.map((n) => `"${n}"`).join(', ').replace(/, ("[^"]*")$/, ' and $1');
 const emptyPolicyScript = (s) => !s || !s.replace(/function onCondition\(\)\s*\{\s*\}/, '').trim();
 
@@ -252,8 +267,15 @@ export function lossesOf(item, plan) {
   }
   // Carried over, but the script also does something the stand-in cannot run or compare (asks for a
   // role, waits on a timer, changes a list of options): parity cannot vouch for that part.
-  for (const cs of item.clientScripts.filter((x) => PORTAL.has(String(x.uiType)) && !x.hidden && ported.has(x.name) && !named.has(x.name))) {
+  const claimed = item.clientScripts.filter((x) => PORTAL.has(String(x.uiType)) && !x.hidden && ported.has(x.name) && !named.has(x.name));
+  const claimedPolicies = item.policies.filter((p) => p.runScripts && !p.scriptsHidden && ported.has(`policy:${p.name}`) && !named.has(`policy:${p.name}`) && !(emptyPolicyScript(p.scriptTrue) && emptyPolicyScript(p.scriptFalse)));
+  const idle = neverRan(item, plan, [
+    ...claimed.filter((x) => !unseenIn(x.script).length).map((x) => ({ name: x.name, keys: [effectKey(`script:${x.name}`, x.script)] })),
+    ...claimedPolicies.filter((p) => !unseenIn(`${p.scriptTrue || ''}\n${p.scriptFalse || ''}`).length).map((p) => ({ name: `policy:${p.name}`, keys: [p.scriptTrue, p.scriptFalse].map((src) => effectKey(`policy-script:${p.name}`, src)) })),
+  ]);
+  for (const cs of claimed) {
     const unseen = unseenIn(cs.script);
+    if (idle.has(cs.name)) losses.push({ kind: 'script_unseen', script: cs.name, variables: cs.variable ? [cs.variable] : [], detail: `${cs.type} client script "${cs.name}" ${IDLE}` });
     if (unseen.length) losses.push({ kind: 'script_unseen', script: cs.name, variables: cs.variable ? [cs.variable] : [], detail: `${cs.type} client script "${cs.name}" was carried over, but it also uses ${unseen.join(', ')}, which Twinform cannot run or compare. Check by hand what that part does.` });
   }
   for (const p of item.policies.filter((x) => x.runScripts && (x.scriptsHidden || !emptyPolicyScript(x.scriptTrue) || !emptyPolicyScript(x.scriptFalse)))) {
@@ -263,6 +285,7 @@ export function lossesOf(item, plan) {
     else if (!ported.has(key)) losses.push({ kind: 'policy_script', script: key, variables: [], detail: `Policy "${p.name}" runs a script that was not carried over.` });
     else {
       const unseen = unseenIn(`${p.scriptTrue || ''}\n${p.scriptFalse || ''}`);
+      if (idle.has(key)) losses.push({ kind: 'script_unseen', script: key, variables: [], detail: `The script of policy "${p.name}" ${IDLE}` });
       if (unseen.length) losses.push({ kind: 'script_unseen', script: key, variables: [], detail: `The script of policy "${p.name}" was carried over, but it also uses ${unseen.join(', ')}, which Twinform cannot run or compare. Check by hand what that part does.` });
     }
   }
@@ -477,7 +500,7 @@ function playSnow(item, scenario, inputs, held) {
   let r = played.get(key);
   if (!r) {
     const form = createSnowForm(item);
-    r = { ...play(form, item, scenario, inputs, held), unproven: form.log.unproven };
+    r = { ...play(form, item, scenario, inputs, held), unproven: form.log.unproven, effects: form.log.effects };
     if (played.size < MAX_PLAYED) played.set(key, r);
   }
   return r;

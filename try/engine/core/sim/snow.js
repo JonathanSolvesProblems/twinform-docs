@@ -143,6 +143,9 @@ const INSTALL = `(function (call) {
   G.console = { log: none, info: none, warn: none, error: none, debug: none };
 })`;
 
+// One script in log.effects: its label and its code, since two scripts of a form can share a name.
+export const effectKey = (label, src) => `${label}\u0000${src}`;
+
 export function createSnowForm(item) {
   // unsupported: everything the stand-in could not run (informational).
   // unproven: the subset that may have changed what the form shows or holds, which makes a
@@ -150,7 +153,9 @@ export function createSnowForm(item) {
   // script, a callback that never ran, a dynamic default, an unreadable condition.
   // platform: a platform rule learnt from the live portal that changed the form (A13), so an
   // engine change can tell which items it touches (src/core/version.js).
-  const log = { unsupported: [], unproven: [], errors: [], messages: [], platform: [] };
+  // effects: every script that changed something here, or stopped the submit (effectKey), so a script
+  // no scenario ever exercised can be told from one the comparison covers.
+  const log = { unsupported: [], unproven: [], errors: [], messages: [], platform: [], effects: new Set() };
   const vars = new Map(item.variables.map((v) => [v.name, v]));
   const setByName = new Map(item.sets.map((s) => [s.name, s]));
   const setById = new Map(item.sets.map((s) => [s.sysId, s]));
@@ -197,6 +202,7 @@ export function createSnowForm(item) {
     log.unsupported.push({ kind: 'api', api, detail, in: current });
     if (frames.length) frames[frames.length - 1].sawUnsupported = true;
   };
+  const acted = () => { if (frames.length) log.effects.add(frames[frames.length - 1].key); };
   const wrote = (name, what) => {
     if (frames.some((f) => f.sawUnsupported)) {
       log.unproven.push({ kind: 'tainted_write', api: what, detail: `${name} written after a call the stand-in cannot run`, in: current });
@@ -210,7 +216,7 @@ export function createSnowForm(item) {
     wrote(name, 'setValue');
     const old = s.value;
     s.value = nv;
-    if (old !== nv) change(name, old, nv, fromUser);
+    if (old !== nv) { acted(); change(name, old, nv, fromUser); }
   }
 
   function setDisplay(name, show) {
@@ -218,6 +224,7 @@ export function createSnowForm(item) {
     if (!s) return;
     wrote(name, 'setDisplay');
     if (!show && s.mandatory && s.value === '' && vars.has(name)) return; // A1
+    if (s.visible !== !!show) acted();
     s.visible = !!show;
   }
 
@@ -225,6 +232,7 @@ export function createSnowForm(item) {
     const s = st(name);
     wrote(name, 'setMandatory');
     if (!s) return;
+    if (s.mandatory !== !!m) acted();
     s.mandatory = !!m;
     if (m && s.value === '' && vars.has(name) && !s.visible) { // A13
       s.visible = true;
@@ -237,6 +245,7 @@ export function createSnowForm(item) {
     if (!s) return;
     wrote(name, 'setReadOnly');
     if (ro && s.mandatory && s.value === '') return; // A2
+    if (s.readOnly !== !!ro) acted();
     s.readOnly = !!ro;
   }
 
@@ -371,7 +380,7 @@ export function createSnowForm(item) {
     }
     const prev = current;
     current = label;
-    frames.push({ label, sawUnsupported: false });
+    frames.push({ label, key: effectKey(label, src), sawUnsupported: false });
     sandbox.__a = JSON.stringify(args);
     try {
       const r = script.runInContext(ctx, { timeout: SCRIPT_MS });
@@ -531,7 +540,7 @@ export function createSnowForm(item) {
     const missing = Object.entries(obs).filter(([, o]) => o.mandatory && o.value === '').map(([n]) => n);
     let blocked = false;
     for (const cs of scripts.filter((s) => s.type === 'onSubmit')) {
-      if (runCs(cs, 'onSubmit', []) === false) blocked = true;
+      if (runCs(cs, 'onSubmit', []) === false) { blocked = true; log.effects.add(effectKey(`script:${cs.name}`, cs.script)); }
     }
     return { ok: !missing.length && !blocked, missing, blockedByScript: blocked, values: Object.fromEntries(Object.entries(observe()).map(([n, o]) => [n, o.value])) };
   }
