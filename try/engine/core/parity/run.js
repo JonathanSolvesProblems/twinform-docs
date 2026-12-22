@@ -405,6 +405,9 @@ const EXPLAINS = {
   reference: new Set(VALUES), table_choices: new Set(VALUES), masked: new Set(VALUES),
   requester_default: new Set([...VALUES, 'mandatory']), read_only: new Set(['readOnly']),
   always_hidden: new Set(), multi_row_set: new Set(), [CANNOT_ANSWER]: new Set(), server_default: new Set(VALUES),
+  // "The script on this question was not carried over", in Twinform's own words, can account for the
+  // question's answer. It does not say why only one form shows the question or requires it.
+  client_script: new Set(VALUES), protected_script: new Set(VALUES), script_unseen: new Set(VALUES),
 };
 
 // The ServiceNow side of a scenario does not depend on the JSM form, and one item is checked many
@@ -457,13 +460,15 @@ export function statusOf(item, plan, counts, diffs, unproven, problems) {
   const covers = explainer(all);
   const coveredScripts = new Set(all.filter((f) => f.script).map((f) => f.script));
   // "The form would not submit" names the fields that blocked it ("blocked: a, b"), or a
-  // script. It is explained when a flag covers each of them.
+  // script. It is explained when a flag covers each of them. A required question with an empty list is
+  // named as one nobody can answer: that says why, and the form waits, since nobody can accept it.
+  const stuck = new Set(all.filter((f) => f.kind === CANNOT_ANSWER).flatMap((f) => f.variables));
   const onSubmitScripts = item.clientScripts.filter((c) => c.type === 'onSubmit').map((c) => c.name);
   const explained = (d) => {
     if (d.var !== '(form)') return covers(d.var, d.dim);
     const names = d.blockers || blockersOf(d.example || d);
     if (!names.length) return false;
-    return names.every((n) => (n === 'script' ? onSubmitScripts.some((s) => coveredScripts.has(s)) : covers(n, 'mandatory') || covers(n, 'visible')));
+    return names.every((n) => (n === 'script' ? onSubmitScripts.some((s) => coveredScripts.has(s)) : stuck.has(n) || covers(n, 'mandatory') || covers(n, 'visible')));
   };
   const unexplained = [
     ...new Set(diffs.filter((d) => !explained(d)).map((d) => `${d.var} (${d.dim})`)),
