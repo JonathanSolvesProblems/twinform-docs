@@ -47,14 +47,30 @@ function literalsInRules(plan, name) {
   return [...out].slice(0, 12);
 }
 
+// The scripts a UI policy runs when its condition turns true or false.
+const policyScripts = (item) => item.policies.filter((p) => p.runScripts).flatMap((p) => [p.scriptTrue, p.scriptFalse]).filter(Boolean);
+
+// The questions a script reads: by name, with or without the "variables." in front, and every question
+// it names in quotes when it hands g_form a name it holds somewhere else.
+function readByScript(item, script) {
+  const out = new Set();
+  const call = 'g_form\\.get(?:Value|IntValue|DecimalValue|BooleanValue|DisplayValue)\\(\\s*';
+  for (const m of script.matchAll(new RegExp(`${call}['"](?:variables\\.)?([A-Za-z0-9_]+)['"]`, 'g'))) out.add(m[1]);
+  if (new RegExp(`${call}[^'"\\s)]`).test(script)) {
+    for (const m of script.matchAll(/(['"])(?:variables\.)?([A-Za-z0-9_]+)\1/g)) if (item.variables.some((v) => v.name === m[2])) out.add(m[2]);
+  }
+  return out;
+}
+
 // The typed values a client script compares the question with: `if (newValue == 'VIP')` only does
 // something for the answer "VIP", and a check on the length only for a long one. Read from the scripts
 // that watch the question or read it, comments left out.
 function literalsInScripts(item, v) {
   const out = new Set();
+  const own = item.clientScripts.map((cs) => ({ script: cs.script || '', watches: cs.type === 'onChange' ? cs.variable : '' }));
   const reads = new RegExp(`g_form\\.get\\w*Value\\(\\s*['"](?:variables\\.)?${v.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`);
-  for (const cs of item.clientScripts) {
-    if (!(cs.type === 'onChange' && cs.variable === v.name) && !reads.test(cs.script)) continue;
+  for (const cs of [...own, ...policyScripts(item).map((script) => ({ script, watches: '' }))]) {
+    if (cs.watches !== v.name && !reads.test(cs.script)) continue;
     const code = cs.script.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
     const text = (x) => { if (x && x.length <= 60 && !['true', 'false', 'undefined', 'object', 'string', 'function'].includes(x)) out.add(x); };
     for (const m of code.matchAll(/(?:[=!]==?|\bcase)\s*(['"])((?:(?!\1)[^\\\n])*)\1/g)) text(m[2]);
@@ -73,15 +89,15 @@ export function triggerVariables(item, plan = null) {
   for (const p of item.policies) for (const t of termsOf(p.condition)) names.add(t.variable);
   for (const cs of item.clientScripts) {
     if (cs.type === 'onChange' && cs.variable) names.add(cs.variable);
-    for (const m of cs.script.matchAll(/g_form\.get(?:Value|IntValue|DecimalValue|BooleanValue|DisplayValue)\(\s*['"]([A-Za-z0-9_]+)['"]/g)) names.add(m[1]);
   }
+  for (const s of [...item.clientScripts.map((cs) => cs.script || ''), ...policyScripts(item)]) for (const n of readByScript(item, s)) names.add(n);
   for (const c of checksOf(plan)) names.add(c.var);
   for (const n of readByRules(plan)) names.add(n);
   // A tick box that may have to be ticked is tried unticked too, with the others of its group: one ticked
   // box answers for them all on ServiceNow's portal, and only for itself on a JSM form.
   const groups = boxGroups(item);
   const around = sectionsAround(item);
-  const code = [...item.clientScripts.map((cs) => cs.script), ...item.policies.filter((p) => p.runScripts).flatMap((p) => [p.scriptTrue, p.scriptFalse])].filter((s) => /setMandatory\s*\(/.test(s || ''));
+  const code = [...item.clientScripts.map((cs) => cs.script), ...policyScripts(item)].filter((s) => /setMandatory\s*\(/.test(s || ''));
   for (const v of item.variables.filter((x) => x.type === 'checkbox')) {
     // Required by itself, or with the section it stands in.
     const called = [v.name, ...around.get(v.name)];
