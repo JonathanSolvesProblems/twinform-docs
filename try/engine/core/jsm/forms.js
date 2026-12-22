@@ -86,7 +86,8 @@ export function buildFormDesign(plan, { intro = null } = {}) {
   for (const q of plan.questions) {
     const id = String(++qn);
     const choiceIds = {};
-    const choices = (q.choices || []).map((c, i) => {
+    // "-- None --" is no answer in ServiceNow; as a choice of a JSM list it would be one, and satisfy "required".
+    const choices = (q.choices || []).filter((c) => c.value !== '').map((c, i) => {
       const cid = String(i + 1);
       choiceIds[c.value] = cid;
       return { id: cid, label: c.label || c.value };
@@ -193,8 +194,10 @@ function conditionInput(c, map) {
       if (!map.vars[ch.var]) return { error: `condition reads ${ch.var}, which is not a question on this form` };
     }
   }
+  // Compared with no answer at all: "-- None --" is not one of the list's choices.
+  const isNone = (ch) => CHOICE_TYPES.has(map.vars[ch.var].type) && ch.values?.length === 1 && ch.values[0] === '' && ['in', 'eq', 'notin', 'neq'].includes(ch.op);
   const only = dnf.length === 1 && dnf[0].length === 1 ? dnf[0][0] : null;
-  if (only && only.op === 'in' && CHOICE_TYPES.has(map.vars[only.var].type)) {
+  if (only && only.op === 'in' && !isNone(only) && CHOICE_TYPES.has(map.vars[only.var].type)) {
     const m = map.vars[only.var];
     const cids = only.values.map((v) => m.choices[v]).filter(Boolean);
     if (cids.length !== only.values.length) return { error: notAChoice(only) };
@@ -205,6 +208,7 @@ function conditionInput(c, map) {
     const checks = [];
     for (const ch of g) {
       const m = map.vars[ch.var];
+      if (isNone(ch)) { checks.push({ fieldId: m.qid, type: ['in', 'eq'].includes(ch.op) ? FIELD_CHECK.empty : FIELD_CHECK.notempty, constraint: [] }); continue; }
       let constraint = (ch.values || []).map(String);
       if (CHOICE_TYPES.has(m.type) && (ch.op === 'in' || ch.op === 'notin' || ch.op === 'eq' || ch.op === 'neq')) {
         constraint = constraint.map((v) => m.choices[v]);

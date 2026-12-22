@@ -6,13 +6,14 @@
 // question ServiceNow never looks at is wrong exactly when that question is varied. Each gets a
 // small domain: every choice, plus the values the conditions compare against, plus empty. When the
 // full product of domains is small it is used whole; otherwise every pair of values across
-// variables is covered (all-pairs), plus each value of each variable alone.
+// variables is covered (all-pairs), plus each value of each variable alone, plus the answers that make
+// true, together, every condition that needs three or more of them.
 // Deterministic: the same item and form always yield the same scenarios.
 
-import { termsOf } from '../snow/query.js';
+import { termsOf, evalTerm } from '../snow/query.js';
 import { INPUT_TYPES } from '../snow/catalog.js';
-import { choicesOf } from '../sim/snow.js';
-import { parseExpr, varsOf } from '../rules/engine.js';
+import { choicesOf, boxGroups, sectionsAround } from '../sim/snow.js';
+import { parseExpr, varsOf, checkValue } from '../rules/engine.js';
 
 const TEXTUAL = new Set(['single_line', 'wide_single_line', 'multi_line', 'html', 'email', 'url', 'ip_address', 'duration', 'masked']);
 const NUMBER_HINT = /amount|value|price|cost|number|qty|quantity|count|payment|salary|income|total|rate/i;
@@ -76,6 +77,19 @@ export function triggerVariables(item, plan = null) {
   }
   for (const c of checksOf(plan)) names.add(c.var);
   for (const n of readByRules(plan)) names.add(n);
+  // A tick box that may have to be ticked is tried unticked too, with the others of its group: one ticked
+  // box answers for them all on ServiceNow's portal, and only for itself on a JSM form.
+  const groups = boxGroups(item);
+  const around = sectionsAround(item);
+  const code = [...item.clientScripts.map((cs) => cs.script), ...item.policies.filter((p) => p.runScripts).flatMap((p) => [p.scriptTrue, p.scriptFalse])].filter((s) => /setMandatory\s*\(/.test(s || ''));
+  for (const v of item.variables.filter((x) => x.type === 'checkbox')) {
+    // Required by itself, or with the section it stands in.
+    const called = [v.name, ...around.get(v.name)];
+    const required = v.mandatory || (plan?.questions || []).some((q) => q.var === v.name && q.required)
+      || item.policies.some((p) => p.actions.some((a) => called.includes(a.variable) && a.mandatory !== 'ignore'))
+      || code.some((s) => called.some((n) => s.includes(n)));
+    if (required) for (const n of groups.get(v.name).boxes) names.add(n);
+  }
   const byName = new Map(item.variables.map((v) => [v.name, v]));
   return [...names].map((n) => byName.get(n)).filter((v) => v && INPUT_TYPES.has(v.type));
 }
@@ -200,6 +214,41 @@ function allPairs(domains, maxRows) {
   return rows;
 }
 
+// The answers that make one group of a condition true, for a condition that needs several at once: a pair
+// of values is always tried together, three are not. What a question needs to be on screen at all (the
+// policy that shows it, or its section) is answered too. Returns one set of answers per group of three
+// or more questions, or none when no answer tried would do.
+function togetherIn(item, plan, valuesOf) {
+  const around = sectionsAround(item);
+  const ofTerms = (clauses) => clauses.map((terms) => terms.map((t) => ({ name: t.variable, holds: (x) => evalTerm(t, x) === true })));
+  const ofChecks = (group) => group.map((c) => [{ name: c.var, holds: (x) => checkValue(c, x) }]);
+  const shows = new Map();
+  for (const p of item.policies.filter((x) => x.condition)) for (const a of p.actions.filter((x) => x.visible === 'true')) shows.set(a.variable, [...(shows.get(a.variable) || []), ...p.condition.groups.map(ofTerms)]);
+  let steps = 0;
+  // Every clause true: one of its questions gets an answer that makes it so, and is on screen.
+  const solve = (clauses, given, deep) => {
+    if (!clauses.length) return given;
+    if (++steps > 4000) return null;
+    const [now, ...rest] = clauses;
+    for (const { name, holds } of now) {
+      if (given.has(name)) { if (holds(given.get(name))) { const r = solve(rest, given, deep); if (r) return r; } continue; }
+      const seenWhen = deep < 4 ? [name, ...(around.get(name) || [])].flatMap((n) => (shows.has(n) ? [shows.get(n)] : [])) : [];
+      for (const value of (valuesOf.get(name) || []).filter(holds)) {
+        let ways = [new Map([...given, [name, value]])];
+        for (const groups of seenWhen) ways = ways.flatMap((g) => groups.map((c) => solve(c, g, deep + 1)).filter(Boolean).slice(0, 2));
+        for (const g of ways) { const r = solve(rest, g, deep); if (r) return r; }
+      }
+    }
+    return null;
+  };
+  const wanted = [
+    ...item.policies.filter((p) => p.condition).flatMap((p) => p.condition.groups.map(ofTerms)),
+    ...(plan?.questions || []).filter((q) => q.cond && plan.conditions?.[q.cond]).flatMap((q) => plan.conditions[q.cond].dnf.map(ofChecks)),
+    ...(plan?.rules || []).flatMap((r) => (r.when || []).map(ofChecks)),
+  ];
+  return wanted.map((clauses) => { steps = 0; return solve(clauses, new Map(), 0); }).filter((g) => g && g.size > 2);
+}
+
 // method: 'none' (nothing the requester answers changes the form), 'exhaustive' (every combination),
 // 'all-pairs', or 'sampled' (all pairs, with a long list cut to its first values and the named ones).
 export function scenariosFor(item, { maxFull = 1024, maxPairs = 600, plan = null } = {}) {
@@ -243,6 +292,12 @@ export function scenariosFor(item, { maxFull = 1024, maxPairs = 600, plan = null
       const key = JSON.stringify(values);
       if (!seen.has(key)) { seen.add(key); out.push({ name: `${v.name}=${val}`, values }); }
     }));
+    const order = vars.map((v) => v.name);
+    for (const g of togetherIn(item, plan, new Map(vars.map((v) => [v.name, domainOf(v, item, plan)])))) {
+      const values = Object.fromEntries([...g].sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0])));
+      const key = JSON.stringify(values);
+      if (!seen.has(key)) { seen.add(key); out.push({ name: `together: ${Object.keys(values).join(', ')}`, values }); }
+    }
   }
   return { vars: vars.map((v) => v.name), domains: Object.fromEntries(vars.map((v, i) => [v.name, domains[i]])), scenarios: out, method, space: size };
 }

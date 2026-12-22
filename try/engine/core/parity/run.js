@@ -14,11 +14,11 @@
 // (a table turned into text, a read-only field made editable, a script not carried over)
 // holds the item at "same_except_flagged" until a person accepts it by name.
 
-import { createSnowForm, effectKey, isRequesterDefault } from '../sim/snow.js';
+import { createSnowForm, boxGroups, effectKey, isRequesterDefault } from '../sim/snow.js';
 import { createJsmForm } from '../sim/jsm.js';
 import { unseenIn } from '../sim/unseen.js';
 import { buildFormDesign, CHOICE_TYPES } from '../jsm/forms.js';
-import { INPUT_TYPES } from '../snow/catalog.js';
+import { INPUT_TYPES, LAYOUT_TYPES } from '../snow/catalog.js';
 import { termsOf } from '../snow/query.js';
 import { scenariosFor, fillerFor } from './scenarios.js';
 
@@ -32,10 +32,15 @@ const norm = (v, isCheckbox) => (isCheckbox && (v === 'false' || v === '') ? '' 
 export function play(form, item, scenario, inputs, held = null, { required = true } = {}) {
   const filled = {};
   const answered = {};
-  for (const v of inputs) {
-    if (!Object.prototype.hasOwnProperty.call(scenario.values, v.name)) continue;
-    const value = scenario.values[v.name];
-    filled[v.name] = held?.has(v.name) && form.hold ? form.hold(v.name, value) : form.fill(v.name, value);
+  // In form order, then again for a question that only a later answer put on screen.
+  for (let pass = 0, more = true; more && pass < 4; pass++) {
+    more = false;
+    for (const v of inputs) {
+      if (filled[v.name] || !Object.prototype.hasOwnProperty.call(scenario.values, v.name)) continue;
+      const value = scenario.values[v.name];
+      filled[v.name] = held?.has(v.name) && form.hold ? form.hold(v.name, value) : form.fill(v.name, value);
+      if (filled[v.name]) more = true;
+    }
   }
   for (let pass = 0; required && pass < 3; pass++) {
     const obs = form.observe();
@@ -129,7 +134,8 @@ export function heldBy(item, plan) {
 // Flags for behaviour the scenarios do not compare, so parity alone cannot clear them.
 export const LOSS_KINDS = new Set([
   'multi_row_set', 'read_only', 'masked', 'reference', 'table_choices', 'unsupported_type',
-  'client_script', 'policy_script', 'always_hidden', 'protected_script', 'requester_default', 'script_unseen', 'server_default', 'policy_condition',
+  'client_script', 'policy_script', 'always_hidden', 'protected_script', 'requester_default', 'script_unseen', 'server_default', 'policy_condition', 'tick_group',
+  'policy_unseen', 'note_condition', 'attachment', 'format_check',
 ]);
 // A required question whose list of choices is empty on the JSM form: nobody could send that form. No
 // person can accept it away; the form has to change first.
@@ -137,7 +143,7 @@ export const CANNOT_ANSWER = 'cannot_answer';
 export const canAccept = (f) => f.kind !== CANNOT_ANSWER;
 // Flags no converter change can clear: losses the scenarios cannot see at all, and the one a
 // requester default leaves (JSM cannot tell a field left as is from one cleared).
-export const STRUCTURAL_KINDS = new Set(['multi_row_set', 'masked', 'reference', 'table_choices', 'unsupported_type', 'always_hidden', 'requester_default']);
+export const STRUCTURAL_KINDS = new Set(['multi_row_set', 'masked', 'reference', 'table_choices', 'unsupported_type', 'always_hidden', 'requester_default', 'policy_unseen', 'note_condition', 'attachment', 'format_check']);
 
 const PORTAL = new Set(['1', '10']);
 const ASKS_SERVER = /GlideAjax|GlideRecord|getReference/;
@@ -153,7 +159,8 @@ const saysDefault = (f) => f.kind === 'server_default'
 const HOW_ASKED = new Set(['multi_row_set', 'reference', 'table_choices', 'masked', 'read_only']);
 const isGone = (f, onForm) => HOW_ASKED.has(f.kind) && f.by !== 'agent' && (f.variables || []).length > 0 && f.variables.every((n) => !onForm.has(n));
 // Losses worked out from the form as it is now. One that is open again is worded again.
-const WORKED_OUT = new Set(['server_default', 'policy_condition', 'always_hidden', 'client_script', 'policy_script', 'protected_script', 'script_unseen']);
+const WORKED_OUT = new Set(['server_default', 'policy_condition', 'always_hidden', 'client_script', 'policy_script', 'protected_script', 'script_unseen', 'tick_group',
+  'policy_unseen', 'note_condition', 'attachment', 'format_check', 'unsupported_type']);
 // Why a list has no choices on the JSM form, as far as Twinform looked.
 function whyEmpty(v) {
   if (v?.type === 'list_collector') return `in ServiceNow the requester picks from the table "${v.listTable || v.reference}", and Twinform does not copy that table`;
@@ -193,6 +200,32 @@ function neverRan(item, plan, scripts) {
   }
   return left;
 }
+// The policies whose condition no answer tried ever made true on the ServiceNow form: what they do was
+// never compared.
+function neverMet(item, plan) {
+  const left = new Set(item.policies.filter((p) => termsOf(p.condition).length && (p.actions.some((a) => ACTIONS.some((k) => a[k] !== 'ignore') || a.cleared) || (p.runScripts && !(emptyPolicyScript(p.scriptTrue) && emptyPolicyScript(p.scriptFalse))))));
+  if (!left.size) return left;
+  const inputs = item.variables.filter((v) => INPUT_TYPES.has(v.type));
+  const held = heldBy(item, plan);
+  for (const sc of scenariosFor(item, { plan }).scenarios) {
+    for (const p of playSnow(item, sc, inputs, held).met) left.delete(p);
+    if (!left.size) break;
+  }
+  return left;
+}
+// Whether ServiceNow asks for one box of a group, takes another one, and the JSM form does not, in an
+// answer tried. Two boxes a requester never sees together are no such group.
+function takesAnotherBox(item, plan, boxes, must) {
+  const inputs = item.variables.filter((v) => INPUT_TYPES.has(v.type));
+  const held = heldBy(item, plan);
+  const published = publishedFrom(plan);
+  return scenariosFor(item, { plan }).scenarios.some((sc) => {
+    if (!boxes.some((n) => sc.values[n] === 'true')) return false;
+    const { jsm, snow } = playBoth(item, published, sc, inputs, held);
+    return !snow.submitted.missing.length && boxes.some((n) => snow.observed[n].mandatory && snow.observed[n].value !== 'true') && jsm.submitted.missing.some((n) => must.has(n));
+  });
+}
+const publishedFrom = (plan) => { const { design, map } = buildFormDesign(plan); return { design, map, rules: plan.rules || [] }; };
 const IDLE = 'was carried over, but none of the answers Twinform tried made it do anything in ServiceNow, so the comparison says nothing about it. Check by hand what it is for.';
 const list = (names) => names.map((n) => `"${n}"`).join(', ').replace(/, ("[^"]*")$/, ' and $1');
 const emptyPolicyScript = (s) => !s || !s.replace(/function onCondition\(\)\s*\{\s*\}/, '').trim();
@@ -244,6 +277,49 @@ export function lossesOf(item, plan) {
     const detail = `In ServiceNow, whether ${list(acts.map((n) => labelOf.get(n)))} ${acts.length === 1 ? 'is' : 'are'} asked or required depends on ${what} (policy "${policy}"). Requesters never see ${reads.length === 1 ? 'that question' : 'those questions'}: ServiceNow fills ${reads.length === 1 ? 'it' : 'them'} in from outside the form, which a JSM form cannot do. The two forms were only compared with ${reads.length === 1 ? 'it' : 'them'} not filled in.`;
     if (flags.some((f) => f.kind === 'policy_condition' && f.detail === detail) || losses.some((f) => f.detail === detail)) continue;
     losses.push({ kind: 'policy_condition', variables: acts, detail, proposal: `Ask ${what} on the JSM form.` });
+  }
+  // Tick boxes that follow one another are one question to ServiceNow's portal, and several to a JSM form.
+  for (const { boxes } of new Set(boxGroups(item).values())) {
+    if (boxes.length < 2) continue;
+    const must = (plan.questions || []).filter((q) => boxes.includes(q.var) && q.required);
+    if (!must.length || !takesAnotherBox(item, plan, boxes, new Set(must.map((q) => q.var))) || flags.some((f) => (f.kind === 'tick_group' || spoken.includes(f)) && must.every((q) => (f.variables || []).includes(q.var)))) continue;
+    const labelOf = (n) => item.variables.find((v) => v.name === n)?.label || n;
+    losses.push({ kind: 'tick_group', variables: must.map((q) => q.var), detail: `ServiceNow accepts the form once any one of ${list(boxes.map(labelOf))} is ticked. A JSM form can only require one box by itself, so there ${list(must.map((q) => q.label || q.var))} must be ticked even when another one is.`, proposal: `Do not require ${list(must.map((q) => q.label || q.var))}, or ask the ${boxes.length} boxes as one question with several choices.` });
+  }
+  const byName = new Map(item.variables.map((v) => [v.name, v]));
+  const called = (n) => { const v = byName.get(n); return v ? v.label || v.name : item.sets.find((s) => s.name === n)?.title || n; };
+  // Named by a flag of the same kind, or in the agent's or the owner's words: not said twice.
+  const spokenOf = (kind, name) => flags.some((f) => (f.kind === kind || spoken.includes(f)) && (f.variables || []).includes(name));
+  // What the form shows that is not a question: a scanner, a list of search results, a badge picker.
+  const widgets = item.variables.filter((x) => !INPUT_TYPES.has(x.type) && !LAYOUT_TYPES.has(x.type) && x.type !== 'mrvs_column' && !spokenOf('unsupported_type', x.name));
+  if (widgets.length) {
+    const [names, must, many] = [widgets.map((v) => called(v.name)), widgets.filter((v) => v.mandatory).map((v) => called(v.name)), widgets.length > 1];
+    losses.push({ kind: 'unsupported_type', variables: widgets.map((v) => v.name), detail: `${list(names)} ${many ? 'are parts' : 'is a part'} of the form that ServiceNow draws with its own code. A JSM form has nothing like ${many ? 'them, so they are' : 'it, so it is'} not on the form${must.length ? `, although ServiceNow requires ${many ? list(must) : 'it'}` : ''}. Twinform cannot run or compare ${many ? 'them' : 'it'}: check by hand what a requester does there.` });
+  }
+  const { attachment, formats } = item.checkedOnSubmit || {};
+  if (attachment && !(plan.questions || []).some((q) => q.type === 'at' && q.required) && !flags.some((f) => f.kind === 'attachment')) {
+    losses.push({ kind: 'attachment', variables: [], detail: 'ServiceNow does not accept this request without an attachment. The JSM form does not ask for one.' });
+  }
+  for (const [name, format] of Object.entries(formats || {})) {
+    if (!onForm.has(name) || spokenOf('format_check', name) || (plan.questions || []).some((q) => q.var === name && q.regex)) continue;
+    losses.push({ kind: 'format_check', variables: [name], detail: `ServiceNow checks the answer to "${called(name)}" against a format ("${format}"). The JSM form accepts any text there.` });
+  }
+  // A note, a heading or a widget that comes and goes: the forms are compared on their questions only.
+  const notes = new Map();
+  for (const p of item.policies) for (const a of p.actions) {
+    const v = byName.get(a.variable);
+    if (v && termsOf(p.condition).length && a.visible !== 'ignore' && ['label', 'rich_text_label'].includes(v.type)) notes.set(v.name, [...(notes.get(v.name) || []), p.name]);
+  }
+  const loose = [...notes.keys()].filter((n) => !spokenOf('note_condition', n));
+  if (loose.length) {
+    const by = [...new Set(loose.flatMap((n) => notes.get(n)))];
+    losses.push({ kind: 'note_condition', variables: loose, detail: `ServiceNow shows ${loose.length === 1 ? 'the note' : 'the notes'} ${list(loose.slice(0, 4).map((n) => called(n).replace(/\s+/g, ' ').slice(0, 80)))}${loose.length > 4 ? ` and ${loose.length - 4} more` : ''} only for some answers (${by.length === 1 ? 'policy' : 'policies'} ${list(by)}). Twinform compares questions, not the notes between them: a JSM form shows a note with the question it stands before.` });
+  }
+  for (const p of neverMet(item, plan)) {
+    const key = `policy:${p.name}`;
+    if ([...losses, ...flags].some((f) => f.kind === 'policy_condition' && f.detail.includes(`(policy "${p.name}")`)) || spoken.some((f) => [f.detail, f.proposal, ...(f.notes || []).map((n) => n.detail)].join(' ').includes(p.name))) continue;
+    if (flags.some((f) => f.kind === 'policy_unseen' && f.script === key)) continue;
+    losses.push({ kind: 'policy_unseen', script: key, variables: [], detail: `No answer Twinform tried makes the condition of policy "${p.name}" true, so the two forms were never compared with it in effect. It acts on ${list([...new Set(p.actions.map((a) => called(a.variable)))].slice(0, 5)) || 'nothing but a script'}. Check by hand when it applies.` });
   }
   for (const cs of item.clientScripts.filter((x) => PORTAL.has(String(x.uiType)))) {
     if (named.has(cs.name)) continue;
@@ -482,7 +558,7 @@ const VALUES = ['value_live', 'value_submitted'];
 const EXPLAINS = {
   reference: new Set(VALUES), table_choices: new Set(VALUES), masked: new Set(VALUES),
   requester_default: new Set([...VALUES, 'mandatory']), read_only: new Set(['readOnly']),
-  always_hidden: new Set(), policy_condition: new Set(), multi_row_set: new Set(), [CANNOT_ANSWER]: new Set(), server_default: new Set(VALUES),
+  always_hidden: new Set(), policy_condition: new Set(), policy_unseen: new Set(), note_condition: new Set(), attachment: new Set(), format_check: new Set(), unsupported_type: new Set(), tick_group: new Set(['mandatory']), multi_row_set: new Set(), [CANNOT_ANSWER]: new Set(), server_default: new Set(VALUES),
   // "The script on this question was not carried over", in Twinform's own words, can account for the
   // question's answer. It does not say why only one form shows the question or requires it.
   client_script: new Set(VALUES), protected_script: new Set(VALUES), script_unseen: new Set(VALUES),
@@ -500,7 +576,7 @@ function playSnow(item, scenario, inputs, held) {
   let r = played.get(key);
   if (!r) {
     const form = createSnowForm(item);
-    r = { ...play(form, item, scenario, inputs, held), unproven: form.log.unproven, effects: form.log.effects };
+    r = { ...play(form, item, scenario, inputs, held), unproven: form.log.unproven, effects: form.log.effects, met: form.log.met };
     if (played.size < MAX_PLAYED) played.set(key, r);
   }
   return r;

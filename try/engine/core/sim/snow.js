@@ -24,7 +24,7 @@ export const checkboxDefault = (v) => (v.type === 'checkbox' && /^(true|false)$/
 
 export const ASSUMPTIONS = {
   A1: 'g_form.setDisplay(false) on a mandatory variable with no value does nothing (the platform keeps it visible).',
-  A2: 'g_form.setReadOnly(true) on a mandatory variable with no value does nothing.',
+  A2: 'g_form.setReadOnly(true) on a mandatory variable with no value does nothing. (A1 and A2 hold for an unticked box when it opens an unlabelled group of boxes, as one on its own does; the portal does hide or lock the others.)',
   A3: 'A UI policy action with "Clear the variable value" clears the value when the policy condition is true.',
   A4: 'Form load order: defaults, onLoad client scripts, onChange client scripts with isLoading=true, then UI policies marked On load, in order.',
   A5: 'On a change: onChange client scripts for that variable run first, then the UI policies whose condition names it, in order.',
@@ -39,6 +39,11 @@ export const ASSUMPTIONS = {
   A14: 'Choices with the same order number are listed by value, ignoring case (src/core/snow/catalog.js), so a select box without "Include none" starts on the first of them by value (seen on the live portal on Loaner Laptop, Request for Backup, Install Software, Create a Standalone Schema).',
   A15: 'A checkbox default written "True" or "FALSE" is the value "true" or "false" (seen on the live portal on Developer Laptop (Mac)).',
   A16: 'A requester cannot empty a select box or Yes/No without "Include none", nor a multiple choice that starts on a choice; scenarios do not offer that answer and the stand-in refuses it (seen on the live portal on Submit Tissue Request).',
+  A17: 'g_form.setMandatory(true) on a read-only variable with no value makes it editable, so the requester can answer it, and it stays so (seen on the live portal on Software Purchase, Vendor Account and Create/Update Plant).',
+  A18: 'An unticked box is no answer. Tick boxes that follow one another are one group, and when one of them is mandatory the portal asks for any one of the group to be ticked before it sends the form (seen on the live portal on 12 items with tick boxes, tools/live-boxes.js).',
+  A19: 'g_form.setMandatory on a section (a container or a one-to-one variable set) does the same to every question inside it, and one of them can still be set by itself afterwards (A19 to A21: seen on the live portal on 17 sections of 12 items, tools/live-sections.js).',
+  A20: 'g_form.setReadOnly(true) on a section locks every question inside it, except a mandatory one with no answer (A2); setReadOnly(false) unlocks them all, and does nothing on a section that was not locked.',
+  A21: 'A section is not hidden while a question inside it is mandatory with no answer, and one that becomes so shows its section again.',
 };
 
 const PORTAL_UI_TYPES = new Set(['1', '10']);
@@ -75,6 +80,40 @@ export function choicesOf(v) {
     return out;
   }
   return v.choices.map((c) => ({ value: c.value, label: c.label }));
+}
+
+// The groups the portal puts tick boxes in: the ones that follow one another, with the label before them if
+// there is one. By box name; each group is { boxes, labelled }. (A18)
+export function boxGroups(item) {
+  const groups = new Map();
+  let open = null;
+  let set = null;
+  let before = '';
+  for (const v of item.variables) {
+    if (v.type !== 'checkbox') open = null;
+    else {
+      if (!open || set !== v.variableSet) open = { boxes: [], labelled: before === 'label' && set === v.variableSet };
+      open.boxes.push(v.name);
+      groups.set(v.name, open);
+    }
+    set = v.variableSet;
+    before = v.type;
+  }
+  return groups;
+}
+
+// What each variable stands in: its enclosing containers, and its variable set as a container of its own.
+export function sectionsAround(item) {
+  const setById = new Map(item.sets.map((s) => [s.sysId, s]));
+  const around = new Map();
+  const stack = [];
+  for (const v of item.variables) {
+    if (v.type === 'container_end') { stack.pop(); continue; }
+    const own = setById.get(v.variableSet)?.name;
+    around.set(v.name, own ? [...stack, own] : [...stack]);
+    if (v.type === 'container_start') stack.push(v.name);
+  }
+  return around;
 }
 
 // Runs once inside each form's context and builds, there, every global a catalog script can
@@ -153,26 +192,19 @@ export function createSnowForm(item) {
   // script, a callback that never ran, a dynamic default, an unreadable condition.
   // platform: a platform rule learnt from the live portal that changed the form (A13), so an
   // engine change can tell which items it touches (src/core/version.js).
+  // met: the policies whose condition came true, so one no scenario ever switched on can be told.
   // effects: every script that changed something here, or stopped the submit (effectKey), so a script
   // no scenario ever exercised can be told from one the comparison covers.
-  const log = { unsupported: [], unproven: [], errors: [], messages: [], platform: [], effects: new Set() };
+  const log = { unsupported: [], unproven: [], errors: [], messages: [], platform: [], effects: new Set(), met: new Set() };
   const vars = new Map(item.variables.map((v) => [v.name, v]));
   const setByName = new Map(item.sets.map((s) => [s.name, s]));
-  const setById = new Map(item.sets.map((s) => [s.sysId, s]));
   const state = new Map();
 
-  // Ancestors: enclosing containers, and the variable set as a container of its own.
-  const ancestors = new Map();
-  const stack = [];
-  for (const v of item.variables) {
-    if (v.type === 'container_end') {
-      stack.pop();
-      continue;
-    }
-    const anc = [...stack];
-    if (v.variableSet && setById.get(v.variableSet)?.name) anc.push(setById.get(v.variableSet).name);
-    ancestors.set(v.name, anc);
-    if (v.type === 'container_start') stack.push(v.name);
+  const ancestors = sectionsAround(item);
+  // The questions inside each section. A name a question has too is that question's.
+  const inside = new Map();
+  for (const v of item.variables.filter((x) => INPUT_TYPES.has(x.type))) {
+    for (const a of ancestors.get(v.name)) if (!INPUT_TYPES.has(vars.get(a)?.type)) inside.set(a, [...(inside.get(a) || []), v.name]);
   }
 
   const resolve = (field) => {
@@ -188,6 +220,13 @@ export function createSnowForm(item) {
   };
 
   const st = (name) => state.get(name);
+  const boxes = boxGroups(item);
+  const isBox = (name) => boxes.has(name);
+  const ticked = (name) => st(name)?.value === 'true';
+  // No answer yet: nothing in the question, or a box left unticked (A18).
+  const noAnswer = (name) => (isBox(name) ? !ticked(name) : st(name).value === '');
+  // Whether the portal refuses to hide or lock it while it is mandatory with no answer (A1, A2).
+  const held = (name) => vars.has(name) && noAnswer(name) && (!isBox(name) || (!boxes.get(name).labelled && boxes.get(name).boxes[0] === name));
   const isEffectivelyVisible = (name) => {
     const s = st(name);
     if (!s || !s.visible) return false;
@@ -223,7 +262,11 @@ export function createSnowForm(item) {
     const s = st(name);
     if (!s) return;
     wrote(name, 'setDisplay');
-    if (!show && s.mandatory && s.value === '' && vars.has(name)) return; // A1
+    if (!show && s.mandatory && held(name)) return; // A1
+    if (!show && (inside.get(name) || []).some((n) => st(n).mandatory && noAnswer(n))) { // A21
+      log.platform.push({ rule: 'A21', in: name });
+      return;
+    }
     if (s.visible !== !!show) acted();
     s.visible = !!show;
   }
@@ -234,9 +277,26 @@ export function createSnowForm(item) {
     if (!s) return;
     if (s.mandatory !== !!m) acted();
     s.mandatory = !!m;
-    if (m && s.value === '' && vars.has(name) && !s.visible) { // A13
+    if (inside.has(name)) { // A19
+      for (const n of inside.get(name)) {
+        if (st(n).mandatory !== !!m) log.platform.push({ rule: 'A19', in: n });
+        setMandatory(n, m);
+      }
+      return;
+    }
+    if (!m || !vars.has(name) || !noAnswer(name)) return;
+    if (!s.visible) { // A13
       s.visible = true;
       log.platform.push({ rule: 'A13', in: name });
+    }
+    for (const a of ancestors.get(name) || []) { // A21
+      if (!st(a) || st(a).visible) continue;
+      st(a).visible = true;
+      log.platform.push({ rule: 'A21', in: a });
+    }
+    if (s.readOnly) { // A17
+      s.readOnly = false;
+      log.platform.push({ rule: 'A17', in: name });
     }
   }
 
@@ -244,7 +304,14 @@ export function createSnowForm(item) {
     const s = st(name);
     if (!s) return;
     wrote(name, 'setReadOnly');
-    if (ro && s.mandatory && s.value === '') return; // A2
+    if (ro && !inside.has(name) && s.mandatory && held(name)) return; // A2
+    if (inside.has(name) && (ro || s.readOnly)) { // A20
+      for (const n of inside.get(name)) {
+        const was = st(n).readOnly;
+        setReadOnly(n, ro);
+        if (st(n).readOnly !== was) log.platform.push({ rule: 'A20', in: n });
+      }
+    }
     if (s.readOnly !== !!ro) acted();
     s.readOnly = !!ro;
   }
@@ -428,6 +495,7 @@ export function createSnowForm(item) {
       return term ? condValue(term) : '';
     });
     if (bad.length) log.unproven.push({ kind: 'condition', api: 'condition', in: `policy:${p.name}`, detail: bad.map((t) => t.raw).join(' ^ ') });
+    if (result) log.met.add(p);
     if (!result && !p.reverseIfFalse) return;
     const flip = (x) => (x === 'ignore' ? null : result ? x === 'true' : x !== 'true');
     for (const a of p.actions) {
@@ -537,7 +605,8 @@ export function createSnowForm(item) {
 
   function submit() {
     const obs = observe();
-    const missing = Object.entries(obs).filter(([, o]) => o.mandatory && o.value === '').map(([n]) => n);
+    // A18: one ticked box answers for its group.
+    const missing = Object.entries(obs).filter(([n, o]) => o.mandatory && (isBox(n) ? !boxes.get(n).boxes.some(ticked) : o.value === '')).map(([n]) => n);
     let blocked = false;
     for (const cs of scripts.filter((s) => s.type === 'onSubmit')) {
       if (runCs(cs, 'onSubmit', []) === false) { blocked = true; log.effects.add(effectKey(`script:${cs.name}`, cs.script)); }

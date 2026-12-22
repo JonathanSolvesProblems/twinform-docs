@@ -61,6 +61,15 @@ function afterSubmitFrom(rec) {
   return Object.keys(set).length ? set : null;
 }
 
+// What the portal checks when the form is sent, beside its scripts: an attachment the item requires, and
+// the format a question's answer must have ("Number"). Kept off the variables, like the prices, so a form
+// read before Twinform looked at them does not count as changed in ServiceNow.
+function checkedOnSubmit(rec, variables, formats) {
+  const by = Object.fromEntries(variables.filter((q) => formats.has(q.sysId)).map((q) => [q.name, formats.get(q.sysId)]));
+  const out = { ...(bool(rec.v.mandatory_attachment) ? { attachment: true } : {}), ...(Object.keys(by).length ? { formats: by } : {}) };
+  return Object.keys(out).length ? { checkedOnSubmit: out } : {};
+}
+
 function variableFrom(rec) {
   const v = rec.v;
   const type = VAR_TYPES[v.type] || `type_${v.type}`;
@@ -173,7 +182,11 @@ export function buildCatalog(records, source = {}) {
   const all = (t) => byTable.get(t) || [];
 
   const varsById = new Map();
-  for (const r of all('item_option_new')) varsById.set(r.sysId, variableFrom(r));
+  const formats = new Map();
+  for (const r of all('item_option_new')) {
+    varsById.set(r.sysId, variableFrom(r));
+    if (r.v.validate_regex) formats.set(r.sysId, r.dv.validate_regex || 'one this export does not name');
+  }
   // Choice prices are kept apart from the variables: they change no answer and no rule, and the
   // form's fingerprint (what makes the nightly re-read call an item changed) reads the variables.
   const choicePrices = new Map();
@@ -271,6 +284,7 @@ export function buildCatalog(records, source = {}) {
         clientScripts: scripts.filter(applies).sort(byOrder),
         ...(Object.keys(prices).length ? { prices } : {}),
         ...(afterSubmitFrom(r) ? { afterSubmit: afterSubmitFrom(r) } : {}),
+        ...checkedOnSubmit(r, variables, formats),
       });
     }
   }

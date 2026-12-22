@@ -50,7 +50,8 @@ results. Do not guess how an item behaves; call a tool.
 - **Waits for a person / held for a person**: every difference is named, and a person has to
   accept each one before the item is published.
 - **Differs**: the forms behave differently and nobody has explained why yet.
-- **Unproven**: the ServiceNow form calls the server, so only a live check can decide.
+- **Unproven**: the ServiceNow form uses code only ServiceNow can run (a server call or a script
+  library), so only a live check can decide.
 
 ## Never
 

@@ -62,6 +62,8 @@ export function evalTerm(term, value) {
   const val = value == null ? '' : String(value);
   const lc = val.toLowerCase();
   const t = term.value;
+  // "javascript: gs.getUserID()" in a condition is worked out by ServiceNow: no answer can be compared with it here.
+  if (/^javascript:/i.test(t)) return null;
   const tl = t.toLowerCase();
   switch (term.op) {
     case '=': return val === t;
