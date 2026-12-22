@@ -5,6 +5,7 @@ request types and checks that each rebuilt form behaves the same before it reach
 
 This repository holds the app's public pages, served by GitHub Pages:
 
+- [Try both forms in the browser](https://jonathansolvesproblems.github.io/twinform-docs/try.html): the sample catalog, with the app's own code and the agent's recorded runs. Nothing to install
 - [User guide](https://jonathansolvesproblems.github.io/twinform-docs/)
 - [Testing guide](https://jonathansolvesproblems.github.io/twinform-docs/judges.html), from installation to a rebuilt item on the portal
 - [Privacy policy](https://jonathansolvesproblems.github.io/twinform-docs/privacy.html)
