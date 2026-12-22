@@ -60,6 +60,7 @@ function control(v, side, id) {
   }
   const typed = { ...common, value: side.value, onchange: (e) => answer(v.name, e.target.value) };
   if (v.type === 'date') return el('input', { ...typed, type: 'date' });
+  if (v.type === 'attachment') return el('input', { ...typed, type: 'text', placeholder: 'A file. Here, type any name' });
   if (v.type === 'multi_line') return el('textarea', { ...typed, rows: 2 });
   return el('input', { ...typed, type: 'text' });
 }
@@ -148,7 +149,7 @@ function accept(loss) {
   if (!acceptLossInPlan(current().item, plan, flagId(loss), { accountId: 'you', at: new Date().toISOString() })) return;
   accepted.set(k, plan);
   checks.set(k, { ...checks.get(k), result: afterAccepting(current().item, { ...result, plan }) });
-  draw(); drawCheck();
+  drawRun(playing ? state.step : last()); draw(); drawCheck();
   (document.querySelector('#waits button') || $('gate')).focus();
 }
 
@@ -187,7 +188,7 @@ function drawRun(upTo = last()) {
   $('record').textContent = `Claude on Forge LLM, inside the app, ${new Date(`${run.at}T12:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}. The whole run took ${(run.ms / 1000).toFixed(1)} seconds. Pick a step to see the form as it was then.`;
   const row = (step, at, what, because) => {
     const [tone, then] = afterWords(step);
-    return el('li', {}, el('button', { type: 'button', ...(step === state.step ? { 'aria-current': 'step' } : {}), onclick: () => { stop(); show(step); } },
+    return el('li', {}, el('button', { type: 'button', ...(step === state.step ? { 'aria-current': 'step' } : {}), onclick: () => { stop(); show(step); document.querySelector('#steps [aria-current=step]')?.focus(); } },
       el('span', { className: 'at' }, at), el('span', { className: 'what' }, what), because ? el('span', { className: 'because' }, because) : null, el('span', { className: `then ${tone}` }, then)));
   };
   $('steps').replaceChildren(
@@ -207,6 +208,8 @@ function play() {
   if (playing) { stop(); show(last()); return; }
   $('play').textContent = 'Skip to the end';
   const { steps } = current().run;
+  // On a phone the steps would appear below the screen.
+  if ($('play').getBoundingClientRect().bottom > innerHeight - 320) $('play').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   const next = (n) => {
     show(n, n);
     if (n === last()) { stop(); return; }
