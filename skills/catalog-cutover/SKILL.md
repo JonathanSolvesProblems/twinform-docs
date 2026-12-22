@@ -38,7 +38,9 @@ results. Do not guess how an item behaves; call a tool.
    workflows behind the forms, with how many forms each one serves: name the first two or three.
 6. When `publishedNotListed` is not empty, say that those published forms are in no portal group
    yet, so customers reach them by link only until a person adds them in Jira.
-7. When `handedOver` lists an item, give the work item its decision is being made on.
+7. When `changedSincePublished` lists a form, say that the portal still shows the version published
+   before it changed, until a Jira admin publishes it again on the Twinform admin page.
+8. When `handedOver` lists an item, give the work item its decision is being made on.
 
 ## What the statuses mean
 
